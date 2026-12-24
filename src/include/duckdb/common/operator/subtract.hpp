@@ -28,9 +28,13 @@ struct SubtractOperator {
 };
 
 template <>
-float SubtractOperator::Operation(float left, float right);
+inline float SubtractOperator::Operation(float left, float right) {
+	return left - right;
+}
 template <>
-double SubtractOperator::Operation(double left, double right);
+inline double SubtractOperator::Operation(double left, double right) {
+	return left - right;
+}
 template <>
 interval_t SubtractOperator::Operation(interval_t left, interval_t right);
 template <>

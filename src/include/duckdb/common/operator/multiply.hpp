@@ -25,9 +25,13 @@ struct MultiplyOperator {
 };
 
 template <>
-float MultiplyOperator::Operation(float left, float right);
+inline float MultiplyOperator::Operation(float left, float right) {
+	return left * right;
+}
 template <>
-double MultiplyOperator::Operation(double left, double right);
+inline double MultiplyOperator::Operation(double left, double right) {
+	return left * right;
+}
 template <>
 interval_t MultiplyOperator::Operation(interval_t left, int64_t right);
 template <>

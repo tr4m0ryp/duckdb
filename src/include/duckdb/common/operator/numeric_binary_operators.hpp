@@ -46,9 +46,13 @@ struct ModuloOperator {
 };
 
 template <>
-float DivideOperator::Operation(float left, float right);
+inline float DivideOperator::Operation(float left, float right) {
+	return left / right;
+}
 template <>
-double DivideOperator::Operation(double left, double right);
+inline double DivideOperator::Operation(double left, double right) {
+	return left / right;
+}
 template <>
 hugeint_t DivideOperator::Operation(hugeint_t left, hugeint_t right);
 template <>

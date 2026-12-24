@@ -1250,18 +1250,6 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 // / [divide]
 //===--------------------------------------------------------------------===//
 template <>
-float DivideOperator::Operation(float left, float right) {
-	auto result = left / right;
-	return result;
-}
-
-template <>
-double DivideOperator::Operation(double left, double right) {
-	auto result = left / right;
-	return result;
-}
-
-template <>
 hugeint_t DivideOperator::Operation(hugeint_t left, hugeint_t right) {
 	if (right.lower == 0 && right.upper == 0) {
 		throw InternalException("Hugeint division by zero!");

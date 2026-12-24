@@ -84,20 +84,52 @@ DUCKDB_API int8_t Comparator::Operation(const float &left, const float &right);
 template <>
 DUCKDB_API int8_t Comparator::Operation(const double &left, const double &right);
 
-template <>
-DUCKDB_API bool Equals::Operation(const float &left, const float &right);
-template <>
-DUCKDB_API bool Equals::Operation(const double &left, const double &right);
+//! Total order on floating point values in which NaN equals NaN and is greater than every other value.
+//! Only NaN differs from itself, so these need no branches and compile to a few vector instructions:
+//! $\mathrm{eq}(a, b) = (a = b) \lor (a \neq a \land b \neq b)$
+template <class T>
+inline bool FloatingEquals(T left, T right) {
+	return static_cast<bool>((left == right) | ((left != left) & (right != right)));
+}
+
+//! $\mathrm{gt}(a, b) = (b = b) \land \lnot (a \leq b)$, because every comparison with NaN is false
+template <class T>
+inline bool FloatingGreaterThan(T left, T right) {
+	return static_cast<bool>((right == right) & !(left <= right));
+}
+
+//! $\mathrm{ge}(a, b) = (a \neq a) \lor (b \leq a)$
+template <class T>
+inline bool FloatingGreaterThanEquals(T left, T right) {
+	return static_cast<bool>((left != left) | (right <= left));
+}
 
 template <>
-DUCKDB_API bool GreaterThan::Operation(const float &left, const float &right);
+inline bool Equals::Operation(const float &left, const float &right) {
+	return FloatingEquals<float>(left, right);
+}
 template <>
-DUCKDB_API bool GreaterThan::Operation(const double &left, const double &right);
+inline bool Equals::Operation(const double &left, const double &right) {
+	return FloatingEquals<double>(left, right);
+}
 
 template <>
-DUCKDB_API bool GreaterThanEquals::Operation(const float &left, const float &right);
+inline bool GreaterThan::Operation(const float &left, const float &right) {
+	return FloatingGreaterThan<float>(left, right);
+}
 template <>
-DUCKDB_API bool GreaterThanEquals::Operation(const double &left, const double &right);
+inline bool GreaterThan::Operation(const double &left, const double &right) {
+	return FloatingGreaterThan<double>(left, right);
+}
+
+template <>
+inline bool GreaterThanEquals::Operation(const float &left, const float &right) {
+	return FloatingGreaterThanEquals<float>(left, right);
+}
+template <>
+inline bool GreaterThanEquals::Operation(const double &left, const double &right) {
+	return FloatingGreaterThanEquals<double>(left, right);
+}
 
 // Distinct semantics are from Postgres record sorting. NULL = NULL and not-NULL < NULL
 // Deferring to the non-distinct operations removes the need for further specialisation.

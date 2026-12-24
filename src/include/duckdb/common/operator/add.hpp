@@ -23,9 +23,13 @@ struct AddOperator {
 };
 
 template <>
-float AddOperator::Operation(float left, float right);
+inline float AddOperator::Operation(float left, float right) {
+	return left + right;
+}
 template <>
-double AddOperator::Operation(double left, double right);
+inline double AddOperator::Operation(double left, double right) {
+	return left + right;
+}
 template <>
 date_t AddOperator::Operation(date_t left, int32_t right);
 template <>

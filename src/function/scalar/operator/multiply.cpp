@@ -15,18 +15,6 @@ namespace duckdb {
 // * [multiply]
 //===--------------------------------------------------------------------===//
 template <>
-float MultiplyOperator::Operation(float left, float right) {
-	auto result = left * right;
-	return result;
-}
-
-template <>
-double MultiplyOperator::Operation(double left, double right) {
-	auto result = left * right;
-	return result;
-}
-
-template <>
 interval_t MultiplyOperator::Operation(interval_t left, int64_t right) {
 	const auto right32 = Cast::Operation<int64_t, int32_t>(right);
 	left.months = MultiplyOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.months, right32);

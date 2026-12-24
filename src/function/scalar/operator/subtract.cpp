@@ -13,18 +13,6 @@ namespace duckdb {
 // - [subtract]
 //===--------------------------------------------------------------------===//
 template <>
-float SubtractOperator::Operation(float left, float right) {
-	auto result = left - right;
-	return result;
-}
-
-template <>
-double SubtractOperator::Operation(double left, double right) {
-	auto result = left - right;
-	return result;
-}
-
-template <>
 int64_t SubtractOperator::Operation(date_t left, date_t right) {
 	return int64_t(left.days) - int64_t(right.days);
 }

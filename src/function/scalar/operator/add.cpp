@@ -16,18 +16,6 @@ namespace duckdb {
 // + [add]
 //===--------------------------------------------------------------------===//
 template <>
-float AddOperator::Operation(float left, float right) {
-	auto result = left + right;
-	return result;
-}
-
-template <>
-double AddOperator::Operation(double left, double right) {
-	auto result = left + right;
-	return result;
-}
-
-template <>
 interval_t AddOperator::Operation(interval_t left, interval_t right) {
 	left.months = AddOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.months, right.months);
 	left.days = AddOperatorOverflowCheck::Operation<int32_t, int32_t, int32_t>(left.days, right.days);
