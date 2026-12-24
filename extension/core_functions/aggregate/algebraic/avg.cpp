@@ -4,6 +4,7 @@
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/likely.hpp"
+#include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/planner/expression.hpp"
 
@@ -81,6 +82,26 @@ struct AverageSetOperation {
 	}
 };
 
+//! Lets clustered input accumulate in a local copy of the state, one group at a time
+template <class ADD_OP>
+struct ClusteredAverageOperation : public BaseSumOperation<AverageSetOperation, ADD_OP>, public ClusteredStateCopy {
+	//! A constant is multiplied when it is the input of a single state, and added row by row otherwise. The two can
+	//! round (DOUBLE) or overflow (HUGEINT) differently.
+	static constexpr bool ClusteredRepeatNeedsSingleRun = true;
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input) {
+		AverageSetOperation::template AddValues<STATE>(local, 1);
+		ADD_OP::template AddNumber<STATE, INPUT_TYPE>(local, input);
+	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
+		AverageSetOperation::template AddValues<STATE>(local, count);
+		ADD_OP::template AddConstant<STATE, INPUT_TYPE>(local, input, count);
+	}
+};
+
 template <class T>
 static T GetAverageDivident(uint64_t count, optional_ptr<FunctionData> bind_data) {
 	T divident = T(count);
@@ -91,7 +112,7 @@ static T GetAverageDivident(uint64_t count, optional_ptr<FunctionData> bind_data
 	return divident;
 }
 
-struct IntegerAverageOperation : public BaseSumOperation<AverageSetOperation, RegularAdd> {
+struct IntegerAverageOperation : public ClusteredAverageOperation<RegularAdd> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
 		RepeatedAverageState::Combine(source, target, input, count);
@@ -109,7 +130,7 @@ struct IntegerAverageOperation : public BaseSumOperation<AverageSetOperation, Re
 };
 
 template <class ADD_OPERATOR>
-struct HugeintAccumulatorAverageOperation : public BaseSumOperation<AverageSetOperation, ADD_OPERATOR> {
+struct HugeintAccumulatorAverageOperation : public ClusteredAverageOperation<ADD_OPERATOR> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
 		RepeatedAverageState::Combine(source, target, input, count);
@@ -382,7 +403,7 @@ AggregateStateLayout TimeNSAverageStateLayout(AggregateLayoutInput &input) {
 	return layout;
 }
 
-struct HugeintAverageOperation : public BaseSumOperation<AverageSetOperation, HugeintAdd> {
+struct HugeintAverageOperation : public ClusteredAverageOperation<HugeintAdd> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
 		RepeatedAverageState::Combine(source, target, input, count);
@@ -399,7 +420,7 @@ struct HugeintAverageOperation : public BaseSumOperation<AverageSetOperation, Hu
 	}
 };
 
-struct NumericAverageOperation : public BaseSumOperation<AverageSetOperation, RegularAdd> {
+struct NumericAverageOperation : public ClusteredAverageOperation<RegularAdd> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
 		RepeatedAverageState::Combine(source, target, input, count);

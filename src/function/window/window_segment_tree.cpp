@@ -1,5 +1,6 @@
 #include "duckdb/function/window/window_segment_tree.hpp"
 
+#include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/window/window_aggregate_states.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -83,6 +84,8 @@ public:
 	}
 
 	void FlushStates(bool combining);
+	//! Aggregates the buffered leaf runs
+	void FlushRuns();
 	void ExtractFrame(idx_t begin, idx_t end, data_ptr_t current_state);
 	void WindowSegmentValue(const WindowSegmentTreeGlobalState &tree, idx_t l_idx, idx_t begin, idx_t end,
 	                        data_ptr_t current_state);
@@ -99,6 +102,11 @@ public:
 protected:
 	//! Initialises the accumulation state vector (statef)
 	void Initialize(idx_t count);
+	//! Find rows that only differ from the previous row in their right side leaves, like those of a running total
+	void FindSharedRows(const WindowSegmentTreeGlobalState &tree, const idx_t *begins, const idx_t *ends, idx_t count,
+	                    FramePart frame_part);
+	//! Copy the states of the rows that are shared
+	void CopySharedRows();
 	//! Accumulate upper tree levels
 	void EvaluateUpperLevels(const WindowSegmentTreeGlobalState &tree, const idx_t *begins, const idx_t *ends,
 	                         const idx_t *bounds, idx_t count, idx_t row_idx, FramePart frame_part);
@@ -141,6 +149,16 @@ public:
 	Vector statef;
 	//! Count of buffered values
 	idx_t flush_count;
+	//! Whether contiguous leaf rows are passed to the aggregate as runs instead of one state pointer per row
+	const bool use_runs;
+	//! The rows 0..STANDARD_VECTOR_SIZE-1, a run selects a slice of it
+	vector<sel_t> leaf_rows;
+	//! Buffered leaf runs of the current chunk
+	vector<ClusteredAggr::GroupRun> leaf_runs;
+	//! Count of buffered runs
+	idx_t run_count;
+	//! For each row, the earlier row in the chunk whose state it shares up to the right side leaves (or itself)
+	vector<idx_t> shared_rows;
 	//! Cache of right side tree ranges for ordered aggregates
 	vector<RightEntry> right_stack;
 };
@@ -173,7 +191,15 @@ WindowSegmentTreePart::WindowSegmentTreePart(ArenaAllocator &allocator, const Ag
       order_insensitive(aggr.function.GetOrderDependent() == AggregateOrderDependent::NOT_ORDER_DEPENDENT),
       filter_mask(filter_mask), state_size(aggr.function.GetStateSize(aggr.GetFunctionData())),
       state(state_size * STANDARD_VECTOR_SIZE), cursor(std::move(cursor_p)), statep(LogicalType::POINTER),
-      statel(LogicalType::POINTER), statef(LogicalType::POINTER), flush_count(0) {
+      statel(LogicalType::POINTER), statef(LogicalType::POINTER), flush_count(0),
+      use_runs(aggr.function.GetStateClusterUpdateCallback() && filter_mask.CannotHaveNull()), run_count(0) {
+	if (use_runs) {
+		leaf_rows.resize(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; ++i) {
+			leaf_rows[i] = UnsafeNumericCast<sel_t>(i);
+		}
+		leaf_runs.resize(STANDARD_VECTOR_SIZE);
+	}
 	auto &inputs = cursor->chunk;
 	if (inputs.ColumnCount() > 0) {
 		leaves.Initialize(Allocator::DefaultAllocator(), inputs.GetTypes());
@@ -205,7 +231,49 @@ unique_ptr<LocalSinkState> WindowSegmentTree::GetLocalState(ExecutionContext &co
 	return make_uniq<WindowSegmentTreeLocalState>(context);
 }
 
+void WindowSegmentTreePart::FlushRuns() {
+	if (!run_count) {
+		return;
+	}
+	auto &scanned = cursor->chunk;
+	const auto runs = run_count;
+	run_count = 0;
+
+	bool contiguous = true;
+	for (auto &input : scanned.data) {
+		const auto vector_type = input.GetVectorType();
+		contiguous =
+		    contiguous && (vector_type == VectorType::FLAT_VECTOR || vector_type == VectorType::CONSTANT_VECTOR);
+	}
+	if (contiguous) {
+		ClusteredAggr clustered;
+		clustered.SetRuns(leaf_runs.data(), runs);
+		AggregateInputData aggr_input_data(aggr, allocator);
+		aggr_input_data.clustered = &clustered;
+		aggr.function.GetStateClusterUpdateCallback()(scanned.data.data(), aggr_input_data, scanned.ColumnCount(),
+		                                              clustered, scanned.size());
+		return;
+	}
+
+	//	Other vector types need a state pointer for each row
+	auto states = FlatVector::GetDataMutable<data_ptr_t>(statep);
+	for (idx_t r = 0; r < runs; ++r) {
+		const auto &run = leaf_runs[r];
+		for (idx_t i = 0; i < run.count; ++i) {
+			states[flush_count] = run.state;
+			filter_sel.set_index(flush_count++, run.sel[i]);
+			if (flush_count >= STANDARD_VECTOR_SIZE) {
+				FlushStates(false);
+			}
+		}
+	}
+	FlushStates(false);
+}
+
 void WindowSegmentTreePart::FlushStates(bool combining) {
+	if (!combining) {
+		FlushRuns();
+	}
 	if (!flush_count) {
 		return;
 	}
@@ -235,6 +303,17 @@ void WindowSegmentTreePart::ExtractFrame(idx_t begin, idx_t end, data_ptr_t stat
 	//	If we are not filtering,
 	//	just update the shared dictionary selection to the range
 	//	Otherwise set it to the input rows that pass the filter
+	if (use_runs) {
+		auto &run = leaf_runs[run_count++];
+		run.state = state_ptr;
+		run.sel = leaf_rows.data() + cursor->RowOffset(begin);
+		run.gid = 0;
+		run.count = count;
+		if (run_count >= leaf_runs.size()) {
+			FlushRuns();
+		}
+		return;
+	}
 	auto states = FlatVector::GetDataMutable<data_ptr_t>(statep);
 	if (filter_mask.CannotHaveNull()) {
 		const auto offset = cursor->RowOffset(begin);
@@ -528,8 +607,10 @@ void WindowSegmentTreePart::Evaluate(const WindowSegmentTreeGlobalState &tree, c
 		EvaluateLeaves(tree, begins, ends, bounds, count, row_idx, frame_part, FramePart::FULL);
 	} else {
 		//	Evaluate leaves in order
+		FindSharedRows(tree, begins, ends, count, frame_part);
 		EvaluateLeaves(tree, begins, ends, bounds, count, row_idx, frame_part, FramePart::LEFT);
 		EvaluateUpperLevels(tree, begins, ends, bounds, count, row_idx, frame_part);
+		CopySharedRows();
 		EvaluateLeaves(tree, begins, ends, bounds, count, row_idx, frame_part, FramePart::RIGHT);
 	}
 }
@@ -538,6 +619,45 @@ void WindowSegmentTreePart::Initialize(idx_t count) {
 	auto fdata = FlatVector::GetDataMutable<data_ptr_t>(statef);
 	AggregateStateInput state_input(aggr.function, aggr.GetFunctionData());
 	aggr.function.GetStateInitCallback()(state_input, fdata, count);
+}
+
+void WindowSegmentTreePart::FindSharedRows(const WindowSegmentTreeGlobalState &tree, const idx_t *begins,
+                                           const idx_t *ends, idx_t count, FramePart frame_part) {
+	shared_rows.clear();
+	if (!use_runs || frame_part != FramePart::FULL) {
+		return;
+	}
+	shared_rows.resize(count);
+	for (idx_t rid = 0; rid < count; ++rid) {
+		shared_rows[rid] = rid;
+		if (!rid || begins[rid] != begins[rid - 1]) {
+			continue;
+		}
+		const auto parent_begin = begins[rid] / tree.TREE_FANOUT;
+		const auto parent_end = ends[rid] / tree.TREE_FANOUT;
+		//	A frame inside a single node only has leaves, and these are not split into sides
+		if (parent_begin < parent_end && parent_end == ends[rid - 1] / tree.TREE_FANOUT) {
+			shared_rows[rid] = shared_rows[rid - 1];
+		}
+	}
+}
+
+void WindowSegmentTreePart::CopySharedRows() {
+	auto fdata = FlatVector::GetDataMutable<data_ptr_t>(statef);
+	auto ldata = FlatVector::GetDataMutable<data_ptr_t>(statel);
+	auto pdata = FlatVector::GetDataMutable<data_ptr_t>(statep);
+	for (idx_t rid = 0; rid < shared_rows.size(); ++rid) {
+		if (shared_rows[rid] == rid) {
+			continue;
+		}
+		//	The state is still empty, so combining copies
+		ldata[flush_count] = fdata[shared_rows[rid]];
+		pdata[flush_count] = fdata[rid];
+		if (++flush_count >= STANDARD_VECTOR_SIZE) {
+			FlushStates(true);
+		}
+	}
+	FlushStates(true);
 }
 
 void WindowSegmentTreePart::EvaluateUpperLevels(const WindowSegmentTreeGlobalState &tree, const idx_t *begins,
@@ -564,6 +684,9 @@ void WindowSegmentTreePart::EvaluateUpperLevels(const WindowSegmentTreeGlobalSta
 	auto pdata = FlatVector::GetDataMutable<data_ptr_t>(statep);
 	data_ptr_t prev_state = nullptr;
 	for (idx_t rid = 0, cur_row = row_idx; rid < count; ++rid, ++cur_row) {
+		if (!shared_rows.empty() && shared_rows[rid] != rid) {
+			continue;
+		}
 		auto state_ptr = fdata[rid];
 
 		auto begin = MaxValue(begin_on_curr_row ? cur_row + 1 : begins[rid], frame_begins[rid]);
@@ -660,7 +783,11 @@ void WindowSegmentTreePart::EvaluateLeaves(const WindowSegmentTreeGlobalState &t
 	auto frame_begins = FrameBegins(begins, ends, bounds, frame_part);
 	auto frame_ends = FrameEnds(begins, ends, bounds, frame_part);
 
+	const bool skip_shared = !compute_right && !shared_rows.empty();
 	for (idx_t rid = 0, cur_row = row_idx; rid < count; ++rid, ++cur_row) {
+		if (skip_shared && shared_rows[rid] != rid) {
+			continue;
+		}
 		auto state_ptr = fdata[rid];
 
 		const auto frame_begin = frame_begins[rid];

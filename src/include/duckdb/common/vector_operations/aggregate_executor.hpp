@@ -626,6 +626,10 @@ public:
 			return;
 		}
 		const auto &constant_input = *ConstantVector::GetData<INPUT_TYPE>(input);
+		bool can_repeat = true;
+		if constexpr (ClusteredRepeatNeedsSingleRun<OP>::value) {
+			can_repeat = clustered.runs().size() == 1 && !clustered.runs()[0].sel;
+		}
 		using has_repeat_count = HasClusteredLocalRepeatCount<OP, INPUT_TYPE, local_type>;
 		for (auto &run : clustered.runs()) {
 			auto &state = *reinterpret_cast<STATE_TYPE *>(run.state);
@@ -633,8 +637,13 @@ public:
 			OP::template InitializeClusteredLocal<STATE_TYPE>(local, state);
 			auto run_count = run.count;
 			if (run_count != 0) {
-				UpdateUnaryClusteredLocalRepeat<local_type, INPUT_TYPE, OP>(local, constant_input, run_count,
-				                                                            has_repeat_count {});
+				if (can_repeat) {
+					UpdateUnaryClusteredLocalRepeat<local_type, INPUT_TYPE, OP>(local, constant_input, run_count,
+					                                                            has_repeat_count {});
+				} else {
+					UpdateUnaryClusteredLocalRepeat<local_type, INPUT_TYPE, OP>(local, constant_input, run_count,
+					                                                            std::false_type {});
+				}
 				OP::template FlushClusteredLocal<STATE_TYPE>(state, local, true);
 			} else {
 				OP::template FlushClusteredLocal<STATE_TYPE>(state, local, false);

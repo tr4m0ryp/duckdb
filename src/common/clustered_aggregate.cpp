@@ -253,6 +253,12 @@ void ClusteredAggr::SetSingleRun(data_ptr_t state_ptr, idx_t count) {
 	cached_dict_sel = nullptr;
 }
 
+void ClusteredAggr::SetRuns(GroupRun *runs, idx_t run_count) {
+	n_group_runs = run_count;
+	group_runs = runs;
+	cached_dict_sel = nullptr;
+}
+
 void ClusteredAggr::AdvanceStates(idx_t payload_size) {
 	for (idx_t r = 0; r < n_group_runs; r++) {
 		group_runs[r].state += payload_size;

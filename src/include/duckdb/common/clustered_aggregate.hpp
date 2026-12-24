@@ -95,6 +95,9 @@ struct ClusteredAggr {
 	//! Initialize a single run covering 0..count-1 for one aggregate state.
 	void SetSingleRun(data_ptr_t state_ptr, idx_t count);
 
+	//! Use runs that are owned by the caller. The same state may occur in several runs, these are applied in order.
+	void SetRuns(GroupRun *runs, idx_t run_count);
+
 	//! Advance all run state pointers by payload_size.
 	void AdvanceStates(idx_t payload_size);
 

@@ -1,0 +1,41 @@
+# name: test/sql/window/segment_tree_leaf_runs.test
+# description: Test segment tree aggregates over leaf runs against a self join
+# group: [window]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE numbers AS SELECT i, i // 700 AS p, (hash(i) % 1000)::INTEGER - 500 AS n, CASE WHEN hash(i) % 4 = 0 THEN NULL ELSE (hash(i) % 1000)::BIGINT * 1000000007 END AS b, ((hash(i) % 4096)::DOUBLE - 2048) / 8 AS d, hash(i) AS u FROM range(3000) t(i);
+
+# d is a multiple of 1/8, so that its sums are exact
+query IIIIII
+WITH windowed AS (
+	SELECT i, sum(n) OVER w AS sn, sum(b) OVER w AS sb, sum(d) OVER w AS sd, avg(d) OVER w AS ad, min(d) OVER w AS md, sum(u) OVER w AS su
+	FROM numbers WINDOW w AS (PARTITION BY p ORDER BY i ROWS BETWEEN 37 PRECEDING AND 5 FOLLOWING)
+), joined AS (
+	SELECT l.i, sum(r.n) AS sn, sum(r.b) AS sb, sum(r.d) AS sd, avg(r.d) AS ad, min(r.d) AS md, sum(r.u) AS su
+	FROM numbers l JOIN numbers r ON (l.p = r.p AND r.i BETWEEN l.i - 37 AND l.i + 5) GROUP BY l.i
+)
+SELECT count(*) FILTER (WHERE w.sn IS DISTINCT FROM j.sn), count(*) FILTER (WHERE w.sb IS DISTINCT FROM j.sb), count(*) FILTER (WHERE w.sd IS DISTINCT FROM j.sd),
+       count(*) FILTER (WHERE w.ad IS DISTINCT FROM j.ad), count(*) FILTER (WHERE w.md IS DISTINCT FROM j.md), count(*) FILTER (WHERE w.su IS DISTINCT FROM j.su)
+FROM windowed w JOIN joined j USING (i);
+----
+0	0	0	0	0	0
+
+# running totals
+query III
+WITH windowed AS (SELECT i, sum(n) OVER w AS sn, avg(b) OVER w AS ab, sum(d) OVER w AS sd FROM numbers WINDOW w AS (PARTITION BY p ORDER BY i)),
+joined AS (SELECT l.i, sum(r.n) AS sn, avg(r.b) AS ab, sum(r.d) AS sd FROM numbers l JOIN numbers r ON (l.p = r.p AND r.i <= l.i) GROUP BY l.i)
+SELECT count(*) FILTER (WHERE w.sn IS DISTINCT FROM j.sn), count(*) FILTER (WHERE w.ab IS DISTINCT FROM j.ab), count(*) FILTER (WHERE w.sd IS DISTINCT FROM j.sd)
+FROM windowed w JOIN joined j USING (i);
+----
+0	0	0
+
+# a filter and an excluded row
+query II
+WITH windowed AS (SELECT i, sum(n) FILTER (WHERE n > 0) OVER w AS sn, sum(d) OVER w AS sd FROM numbers WINDOW w AS (ORDER BY i ROWS BETWEEN 20 PRECEDING AND 20 FOLLOWING EXCLUDE CURRENT ROW)),
+joined AS (SELECT l.i, sum(r.n) FILTER (WHERE r.n > 0) AS sn, sum(r.d) AS sd FROM numbers l JOIN numbers r ON (r.i BETWEEN l.i - 20 AND l.i + 20 AND r.i <> l.i) GROUP BY l.i)
+SELECT count(*) FILTER (WHERE w.sn IS DISTINCT FROM j.sn), count(*) FILTER (WHERE w.sd IS DISTINCT FROM j.sd) FROM windowed w JOIN joined j USING (i);
+----
+0	0
