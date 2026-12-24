@@ -90,6 +90,61 @@ struct MinMaxBase {
 	}
 };
 
+//! Reduces an array of numbers without NaN. The rows are spread over independent lanes, because a single running
+//! minimum makes every row wait for the previous one.
+template <bool IS_MIN, class T>
+static T ReduceMinMax(const T *__restrict values, idx_t count, T initial) {
+	static constexpr idx_t LANES = 32;
+	const auto reduce = [](T value, T current) {
+		return (IS_MIN ? value < current : value > current) ? value : current;
+	};
+	T lanes[LANES];
+	for (idx_t lane = 0; lane < LANES; lane++) {
+		lanes[lane] = initial;
+	}
+	const idx_t aligned_count = count - count % LANES;
+	for (idx_t i = 0; i < aligned_count; i += LANES) {
+		for (idx_t lane = 0; lane < LANES; lane++) {
+			lanes[lane] = reduce(values[i + lane], lanes[lane]);
+		}
+	}
+	for (idx_t i = aligned_count; i < count; i++) {
+		lanes[0] = reduce(values[i], lanes[0]);
+	}
+	T result = lanes[0];
+	for (idx_t lane = 1; lane < LANES; lane++) {
+		result = reduce(lanes[lane], result);
+	}
+	return result;
+}
+
+//! Reduces an array of floating point values to the value that the row by row path returns.
+//! Returns false if there is a NaN, whose ordering needs that path.
+template <bool IS_MIN, class T>
+static bool TryReduceFloatingPoint(const T *__restrict values, idx_t count, T &result) {
+	using MASK = typename std::conditional<sizeof(T) == sizeof(int64_t), int64_t, int32_t>::type;
+	MASK has_nan = static_cast<MASK>(result != result);
+	for (idx_t i = 0; i < count; i++) {
+		has_nan |= static_cast<MASK>(values[i] != values[i]);
+	}
+	if (has_nan) {
+		return false;
+	}
+	T reduced = ReduceMinMax<IS_MIN>(values, count, result);
+	if (reduced == 0) {
+		// Values that compare equal are identical except for the two zeros, of which the last one is kept
+		reduced = result;
+		for (idx_t i = count; i > 0; i--) {
+			if (values[i - 1] == 0) {
+				reduced = values[i - 1];
+				break;
+			}
+		}
+	}
+	result = reduced;
+	return true;
+}
+
 template <class REDUCE_OP>
 struct NumericMinMaxBase : public MinMaxBase, public ClusteredStateCopy {
 	template <class INPUT_TYPE, class STATE>
@@ -113,6 +168,29 @@ struct NumericMinMaxBase : public MinMaxBase, public ClusteredStateCopy {
 			UpdateClusteredLocal(local, input);
 		}
 	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredDense(STATE &local, const INPUT_TYPE *__restrict values, idx_t count) {
+		if (count == 0) {
+			return;
+		}
+		static constexpr bool IS_MIN = std::is_same<REDUCE_OP, Min>::value;
+		INPUT_TYPE reduced = local.is_set ? local.value : values[0];
+		if constexpr (std::is_integral<INPUT_TYPE>::value) {
+			reduced = ReduceMinMax<IS_MIN>(values, count, reduced);
+		} else {
+			bool finished = false;
+			if constexpr (std::is_floating_point<INPUT_TYPE>::value) {
+				finished = TryReduceFloatingPoint<IS_MIN>(values, count, reduced);
+			}
+			for (idx_t i = 0; !finished && i < count; i++) {
+				reduced = REDUCE_OP::template Operation<INPUT_TYPE>(reduced, values[i]);
+			}
+		}
+		local.value = reduced;
+		local.is_set = true;
+	}
+
 	template <class INPUT_TYPE, class STATE>
 	static void Execute(STATE &state, INPUT_TYPE input, AggregateInputData &) {
 		state.value = REDUCE_OP::template Operation<INPUT_TYPE>(state.value, input);

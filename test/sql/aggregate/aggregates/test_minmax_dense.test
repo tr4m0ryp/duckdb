@@ -1,0 +1,55 @@
+# name: test/sql/aggregate/aggregates/test_minmax_dense.test
+# description: Test min/max over whole vectors with NaN, infinities, signed zeros and NULL values
+# group: [aggregates]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE numbers AS SELECT i, (hash(i) % 100000)::DOUBLE - 50000 AS d, (hash(i) % 100000)::FLOAT - 50000 AS f, (hash(i) % 100000)::INTEGER - 50000 AS n, hash(i) AS u FROM range(10000) t(i);
+
+# the ordered subquery does not use the aggregate
+query I
+SELECT min(d) = (SELECT d FROM numbers ORDER BY d LIMIT 1) AND max(d) = (SELECT d FROM numbers ORDER BY d DESC LIMIT 1) AND
+       min(f) = (SELECT f FROM numbers ORDER BY f LIMIT 1) AND max(f) = (SELECT f FROM numbers ORDER BY f DESC LIMIT 1) AND
+       min(n) = (SELECT n FROM numbers ORDER BY n LIMIT 1) AND max(n) = (SELECT n FROM numbers ORDER BY n DESC LIMIT 1) AND
+       min(u) = (SELECT u FROM numbers ORDER BY u LIMIT 1) AND max(u) = (SELECT u FROM numbers ORDER BY u DESC LIMIT 1)
+FROM numbers;
+----
+true
+
+# NaN is greater than every other value
+foreach type DOUBLE FLOAT
+
+query II
+SELECT min(x), max(x) FROM (SELECT CASE WHEN i = 4321 THEN 'nan'::{type} ELSE d::{type} / 0.5 END AS x FROM numbers) WHERE x > 0 OR isnan(x) OR x <= 0;
+----
+-99980.0	nan
+
+query II
+SELECT min(x), max(x) FROM (SELECT 'nan'::{type} AS x FROM range(5000));
+----
+nan	nan
+
+query II
+SELECT min(x), max(x) FROM (SELECT CASE i WHEN 17 THEN 'inf'::{type} WHEN 2222 THEN '-inf'::{type} ELSE i::{type} END AS x FROM numbers);
+----
+-inf	inf
+
+endloop
+
+# of equal zeros the last one is returned
+query IIII
+SELECT min(x), max(-abs(x)), min(-x), max(y) FROM (SELECT (i % 7)::DOUBLE AS x, CASE i WHEN 5 THEN -0.0::DOUBLE WHEN 9 THEN 0.0 ELSE -1.0 END AS y FROM range(20) t(i));
+----
+0.0	-0.0	-6.0	0.0
+
+query II
+SELECT min(x), max(x) FROM (SELECT CASE i WHEN 5 THEN 0.0::DOUBLE WHEN 9 THEN -0.0::DOUBLE ELSE NULL END AS x FROM range(20) t(i));
+----
+-0.0	-0.0
+
+query II
+SELECT min(d), max(n) FROM numbers WHERE i < 0;
+----
+NULL	NULL

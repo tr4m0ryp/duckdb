@@ -367,6 +367,22 @@ public:
 	    void_t_helper<decltype(OP::template UpdateClusteredLocal<INPUT, LOCAL>(
 	        std::declval<LOCAL &>(), std::declval<const INPUT &>(), std::declval<idx_t>()))>> : std::true_type {};
 
+	//! true if OP only repeats a constant with one multiplication when there is a single dense run
+	template <class OP, class = void>
+	struct ClusteredRepeatNeedsSingleRun : std::false_type {};
+	template <class OP>
+	struct ClusteredRepeatNeedsSingleRun<OP, void_t_helper<decltype(OP::ClusteredRepeatNeedsSingleRun)>>
+	    : std::true_type {};
+
+	//! true if OP can fold a contiguous array without NULL values at once (UpdateClusteredDense)
+	template <class OP, class INPUT, class LOCAL, class = void>
+	struct HasClusteredDense : std::false_type {};
+	template <class OP, class INPUT, class LOCAL>
+	struct HasClusteredDense<OP, INPUT, LOCAL,
+	                         void_t_helper<decltype(OP::template UpdateClusteredDense<INPUT, LOCAL>(
+	                             std::declval<LOCAL &>(), std::declval<const INPUT *>(), std::declval<idx_t>()))>>
+	    : std::true_type {};
+
 	template <bool CHECK_VALIDITY, class LOCAL_TYPE, class INPUT_TYPE, class OP>
 	static inline bool UpdateUnaryClusteredOpt(const INPUT_TYPE *__restrict vals, LOCAL_TYPE &local, idx_t count,
 	                                           const ValidityMask &mask, const sel_t *sel = nullptr,
@@ -427,6 +443,12 @@ public:
 	                                                const SelectionVector *isel = nullptr) {
 		if (OP::IgnoreNull() && mask.CanHaveNull()) {
 			return UpdateUnaryClusteredOpt<true, LOCAL_TYPE, INPUT_TYPE, OP>(vals, local, count, mask, sel, isel);
+		}
+		if constexpr (HasClusteredDense<OP, INPUT_TYPE, LOCAL_TYPE>::value) {
+			if (!sel && !isel) {
+				OP::template UpdateClusteredDense<INPUT_TYPE, LOCAL_TYPE>(local, vals, count);
+				return count != 0;
+			}
 		}
 		return UpdateUnaryClusteredOpt<false, LOCAL_TYPE, INPUT_TYPE, OP>(vals, local, count, mask, sel, isel);
 	}
