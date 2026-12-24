@@ -340,14 +340,15 @@ static inline idx_t DefaultSelectLoop(const SelectionVector *bsel, const uint8_t
 	for (idx_t i = 0; i < count; i++) {
 		auto bidx = bsel->get_index(i);
 		auto result_idx = sel->get_index(i);
-		if ((NO_NULL || mask.RowIsValid(bidx)) && bdata[bidx] > 0) {
-			if (HAS_TRUE_SEL) {
-				true_sel->set_index(true_count++, result_idx);
-			}
-		} else {
-			if (HAS_FALSE_SEL) {
-				false_sel->set_index(false_count++, result_idx);
-			}
+		// always write the index and only advance past it on a match, so that random booleans do not mispredict
+		const bool match = (NO_NULL || mask.RowIsValid(bidx)) & (bdata[bidx] > 0);
+		if (HAS_TRUE_SEL) {
+			true_sel->set_index(true_count, result_idx);
+			true_count += match;
+		}
+		if (HAS_FALSE_SEL) {
+			false_sel->set_index(false_count, result_idx);
+			false_count += !match;
 		}
 	}
 	if (HAS_TRUE_SEL) {

@@ -1,0 +1,40 @@
+# name: test/sql/filter/test_boolean_column_selection.test
+# description: Test selecting rows with a boolean column and with floating point comparisons
+# group: [filter]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE flags AS SELECT i, CASE hash(i) % 3 WHEN 0 THEN true WHEN 1 THEN false ELSE NULL END AS flag, (hash(i) % 2) = 0 AS dense, CASE i % 5 WHEN 0 THEN 'nan'::DOUBLE WHEN 1 THEN 'inf'::DOUBLE WHEN 2 THEN '-inf'::DOUBLE WHEN 3 THEN 0.0 ELSE -0.0 END AS d FROM range(10000) t(i);
+
+query I
+SELECT (SELECT sum(i) FROM flags WHERE flag) = sum(CASE WHEN flag THEN i ELSE 0 END) AND
+       (SELECT sum(i) FROM flags WHERE NOT flag) = sum(CASE WHEN NOT flag THEN i ELSE 0 END) AND
+       sum(i) FILTER (WHERE dense) + sum(i) FILTER (WHERE NOT dense) = sum(i) AND
+       (SELECT count(*) FROM flags WHERE flag OR dense) = count(*) FILTER (WHERE coalesce(flag, false) OR dense) AND
+       (SELECT count(*) FROM flags WHERE flag AND dense) = count(*) FILTER (WHERE coalesce(flag, false) AND dense)
+FROM flags;
+----
+true
+
+# NaN equals itself and is greater than infinity, the zeros are equal
+query IIIIIIII
+SELECT count(*) FILTER (WHERE d = d), count(*) FILTER (WHERE d = 'nan'), count(*) FILTER (WHERE d > 'inf'), count(*) FILTER (WHERE d >= 'nan'), count(*) FILTER (WHERE d < 'nan'), count(*) FILTER (WHERE d <> 'nan'), count(*) FILTER (WHERE d = 0), count(*) FILTER (WHERE d <= 0) FROM flags;
+----
+10000	2000	2000	2000	8000	8000	4000	6000
+
+foreach type DOUBLE FLOAT
+
+query IIIII
+SELECT a::{type} = b::{type}, a::{type} > b::{type}, a::{type} >= b::{type}, a::{type} < b::{type}, a::{type} <= b::{type} FROM (VALUES (1, 'nan', '1'), (2, 'nan', 'nan'), (3, 'inf', 'nan'), (4, '1', 'nan'), (5, 'nan', '1'), (6, '-inf', 'inf'), (7, '0', '-0')) t(i, a, b) ORDER BY i;
+----
+false	true	true	false	false
+true	false	true	false	true
+false	false	false	true	true
+false	false	false	true	true
+false	true	true	false	false
+false	false	false	true	true
+true	false	true	false	true
+
+endloop
