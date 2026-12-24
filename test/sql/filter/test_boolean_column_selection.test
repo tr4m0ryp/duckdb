@@ -18,6 +18,17 @@ FROM flags;
 ----
 true
 
+statement ok
+CREATE TABLE runs AS SELECT i, i % 1000 BETWEEN 3 AND 500 AS run FROM range(10000) t(i);
+
+# long runs of equal booleans are selected in blocks, also when the input is already filtered
+query IIIIII
+SELECT sum(i) FILTER (WHERE run), sum(i) FILTER (WHERE NOT run), (SELECT sum(i) FROM runs WHERE run), (SELECT sum(i) FROM runs WHERE i % 3 = 0 AND run),
+       (SELECT sum(CASE WHEN run THEN i ELSE -i END) FROM runs), (SELECT count(*) FROM runs WHERE (run OR i = 4999) AND NOT (run AND i = 11))
+FROM runs;
+----
+23662470	26332530	23662470	7887324	-2670060	4980
+
 # NaN equals itself and is greater than infinity, the zeros are equal
 query IIIIIIII
 SELECT count(*) FILTER (WHERE d = d), count(*) FILTER (WHERE d = 'nan'), count(*) FILTER (WHERE d > 'inf'), count(*) FILTER (WHERE d >= 'nan'), count(*) FILTER (WHERE d < 'nan'), count(*) FILTER (WHERE d <> 'nan'), count(*) FILTER (WHERE d = 0), count(*) FILTER (WHERE d <= 0) FROM flags;

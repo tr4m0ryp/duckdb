@@ -336,20 +336,63 @@ template <bool NO_NULL, bool HAS_TRUE_SEL, bool HAS_FALSE_SEL>
 static inline idx_t DefaultSelectLoop(const SelectionVector *bsel, const uint8_t *__restrict bdata, ValidityMask &mask,
                                       const SelectionVector *sel, idx_t count, SelectionVector *true_sel,
                                       SelectionVector *false_sel) {
+	// local copies, because the compiler has to assume that writing an index changes the selection vectors themselves
+	const sel_t *bool_indices = bsel->data();
+	const sel_t *input_indices = sel->data();
+	sel_t *true_indices = HAS_TRUE_SEL ? true_sel->data() : nullptr;
+	sel_t *false_indices = HAS_FALSE_SEL ? false_sel->data() : nullptr;
 	idx_t true_count = 0, false_count = 0;
-	for (idx_t i = 0; i < count; i++) {
-		auto bidx = bsel->get_index(i);
-		auto result_idx = sel->get_index(i);
+	const auto select_row = [&](idx_t i) {
+		const idx_t bidx = bool_indices ? bool_indices[i] : i;
+		const auto result_idx = input_indices ? input_indices[i] : UnsafeNumericCast<sel_t>(i);
 		// always write the index and only advance past it on a match, so that random booleans do not mispredict
 		const bool match = (NO_NULL || mask.RowIsValid(bidx)) & (bdata[bidx] > 0);
 		if (HAS_TRUE_SEL) {
-			true_sel->set_index(true_count, result_idx);
+			true_indices[true_count] = result_idx;
 			true_count += match;
 		}
 		if (HAS_FALSE_SEL) {
-			false_sel->set_index(false_count, result_idx);
+			false_indices[false_count] = result_idx;
 			false_count += !match;
 		}
+	};
+	idx_t i = 0;
+	if (NO_NULL) {
+		// conditions that rarely change are settled for eight rows at once
+		static constexpr idx_t BLOCK_SIZE = sizeof(uint64_t);
+		static constexpr uint64_t ALL_TRUE = 0x0101010101010101ULL;
+		const auto append_block = [&](sel_t *indices, idx_t &index_count) {
+			for (idx_t k = 0; k < BLOCK_SIZE; k++) {
+				indices[index_count + k] = input_indices ? input_indices[i + k] : UnsafeNumericCast<sel_t>(i + k);
+			}
+			index_count += BLOCK_SIZE;
+		};
+		for (; i + BLOCK_SIZE <= count; i += BLOCK_SIZE) {
+			uint64_t block = 0;
+			if (bool_indices) {
+				for (idx_t k = 0; k < BLOCK_SIZE; k++) {
+					block |= static_cast<uint64_t>(bdata[bool_indices[i + k]]) << (8 * k);
+				}
+			} else {
+				block = Load<uint64_t>(bdata + i);
+			}
+			if (block == 0) {
+				if (HAS_FALSE_SEL) {
+					append_block(false_indices, false_count);
+				}
+			} else if (block == ALL_TRUE) {
+				if (HAS_TRUE_SEL) {
+					append_block(true_indices, true_count);
+				}
+			} else {
+				for (idx_t k = 0; k < BLOCK_SIZE; k++) {
+					select_row(i + k);
+				}
+			}
+		}
+	}
+	for (; i < count; i++) {
+		select_row(i);
 	}
 	if (HAS_TRUE_SEL) {
 		return true_count;
