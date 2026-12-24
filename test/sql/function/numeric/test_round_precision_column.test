@@ -1,0 +1,43 @@
+# name: test/sql/function/numeric/test_round_precision_column.test
+# description: Test rounding a column to a precision against the computed power of ten
+# group: [numeric]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE numbers AS SELECT i, (hash(i) % 2000000)::DOUBLE / 1024 - 900 AS d FROM range(5000) t(i);
+
+# these inputs are not close to a midpoint, so scaling with an exact power of ten gives the same result
+foreach precision 0 1 2 3 5 8 12
+
+query I
+SELECT count(*) FROM numbers WHERE round(d, {precision}) <> round(d * pow(10, {precision})) / pow(10, {precision});
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM numbers WHERE round(d, -2) <> round(d / 100) * 100;
+----
+0
+
+# a constant precision and a precision column agree
+query I
+SELECT count(*) FROM numbers, range(-30, 31) p(p) WHERE i < 100 AND p = 2 AND round(d, 2) <> round(d, p::INTEGER);
+----
+0
+
+query IIIIII
+SELECT round(1234.5678, 23), round(1234.5678::DOUBLE, 400), round(1234.5678::DOUBLE, -400), round(5e22::DOUBLE, -22), round(5e23::DOUBLE, -23), round('nan'::DOUBLE, 2);
+----
+1234.5678	1234.5678	0.0	5e+22	5e+23	nan
+
+query III
+SELECT round(x, 2), round(-x, 2), round(x::FLOAT, 2) FROM (VALUES (2.675::DOUBLE), (1.005), (0.125), (0.0)) t(x);
+----
+2.67	-2.67	2.67
+1.0	-1.0	1.0
+0.13	-0.13	0.13
+0.0	-0.0	0.0

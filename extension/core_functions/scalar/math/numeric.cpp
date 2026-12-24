@@ -1009,13 +1009,25 @@ static double ProductError(double a, double b, double product) {
 	return ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
 }
 
+//! Ten raised to a non-negative precision. Every power up to $10^{22}$ is exact in a double, so the table holds the
+//! same values as std::pow, which would otherwise dominate the cost of rounding a column.
+static double RoundPowerOfTen(double precision) {
+	static constexpr double POWERS_OF_TEN[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+	                                           1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+	D_ASSERT(precision >= 0);
+	if (precision <= 22) {
+		return POWERS_OF_TEN[static_cast<uint8_t>(precision)];
+	}
+	return std::pow(10, precision);
+}
+
 template <class ROUND_POLICY>
 struct RoundOperatorPrecision {
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA input, TB precision) {
 		double rounded_value;
 		if (precision < 0) {
-			double modifier = std::pow(10, -TA(precision));
+			double modifier = RoundPowerOfTen(-double(precision));
 			if (std::isinf(modifier)) {
 				// every finite value rounds to zero
 				return Value::IsFinite(input) ? 0 : input;
@@ -1026,7 +1038,7 @@ struct RoundOperatorPrecision {
 				return input;
 			}
 		} else {
-			double modifier = std::pow(10, TA(precision));
+			double modifier = RoundPowerOfTen(double(precision));
 			double scaled = input * modifier;
 			double nearest;
 			// the product can round onto a midpoint that the input itself is not on, as 2.675 * 100 becomes 267.5
