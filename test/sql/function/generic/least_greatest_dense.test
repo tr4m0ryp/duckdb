@@ -1,0 +1,35 @@
+# name: test/sql/function/generic/least_greatest_dense.test
+# description: Test least and greatest on numeric columns with and without NULL values
+# group: [generic]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE numbers AS SELECT i, (hash(i) % 1000)::DOUBLE - 500 AS a, (hash(i + 1) % 1000)::DOUBLE - 500 AS b, CASE WHEN i % 3 = 0 THEN NULL ELSE (hash(i + 2) % 1000)::DOUBLE - 500 END AS c, CASE i % 5 WHEN 0 THEN 'nan'::DOUBLE WHEN 1 THEN 'inf'::DOUBLE WHEN 2 THEN '-inf'::DOUBLE ELSE i END AS s FROM range(5000) t(i);
+
+foreach type DOUBLE FLOAT INTEGER BIGINT SMALLINT
+
+query I
+SELECT count(*) FROM (SELECT a::{type} AS a, b::{type} AS b, c::{type} AS c FROM numbers)
+WHERE least(a, b) IS DISTINCT FROM CASE WHEN a < b THEN a ELSE b END
+   OR greatest(a, b) IS DISTINCT FROM CASE WHEN a > b THEN a ELSE b END
+   OR least(a, 7) IS DISTINCT FROM CASE WHEN a < 7 THEN a ELSE 7 END
+   OR greatest(0, b) IS DISTINCT FROM CASE WHEN b > 0 THEN b ELSE 0 END
+   OR least(a, b, c) IS DISTINCT FROM CASE WHEN c IS NULL OR least(a, b) < c THEN least(a, b) ELSE c END
+   OR greatest(c, a, b) IS DISTINCT FROM CASE WHEN c IS NULL OR greatest(a, b) > c THEN greatest(a, b) ELSE c END
+   OR least(c, NULL, a) IS DISTINCT FROM CASE WHEN c IS NULL OR a < c THEN a ELSE c END;
+----
+0
+
+endloop
+
+query II
+SELECT count(*) FILTER (WHERE isnan(greatest(s, a))), count(*) FILTER (WHERE isnan(least(s, a))) FROM numbers;
+----
+1000	0
+
+query IIII
+SELECT least('nan'::DOUBLE, 1), greatest('nan'::DOUBLE, 1), least(NULL, NULL::DOUBLE), greatest(NULL::DOUBLE, -1);
+----
+1.0	nan	NULL	-1.0

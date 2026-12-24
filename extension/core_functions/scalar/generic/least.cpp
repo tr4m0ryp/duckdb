@@ -7,6 +7,9 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
+#include <algorithm>
+#include <type_traits>
+
 namespace duckdb {
 
 namespace {
@@ -109,6 +112,22 @@ struct SortKeyLeastGreatest {
 	}
 };
 
+//! Folds a column in which every row has a value into the result
+template <class T, class OP, class GET_VALUE>
+void LeastGreatestDense(T *__restrict target, idx_t count, bool first, GET_VALUE &&get_value) {
+	if (first) {
+		for (idx_t i = 0; i < count; i++) {
+			target[i] = get_value(i);
+		}
+		return;
+	}
+	for (idx_t i = 0; i < count; i++) {
+		const T value = get_value(i);
+		const T current = target[i];
+		target[i] = OP::template Operation<T>(value, current) ? value : current;
+	}
+}
+
 template <class T, class OP, class BASE_OP = StandardLeastGreatest<false>>
 void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	if (args.ColumnCount() == 1) {
@@ -133,6 +152,8 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 
 	auto result_data = FlatVector::ScatterWriter<T>(result_vector);
 	bool result_has_value[STANDARD_VECTOR_SIZE] {false};
+	// whether an earlier column without NULL values already gave every row a value
+	bool all_have_value = false;
 	// perform the operation column-by-column
 	for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 		if (input.data[col_idx].GetVectorType() == VectorType::CONSTANT_VECTOR &&
@@ -143,6 +164,26 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 
 		auto entries = input.data[col_idx].template Values<T>();
 
+		if constexpr (std::is_arithmetic<T>::value) {
+			const auto vector_type = input.data[col_idx].GetVectorType();
+			if (!entries.CanHaveNull() && (all_have_value || col_idx == 0) &&
+			    (vector_type == VectorType::FLAT_VECTOR || vector_type == VectorType::CONSTANT_VECTOR)) {
+				// every row has a value on both sides: no flags to check or branches to mispredict
+				auto target = FlatVector::GetDataMutable<T>(result_vector);
+				if (vector_type == VectorType::CONSTANT_VECTOR) {
+					const auto constant = *ConstantVector::GetData<T>(input.data[col_idx]);
+					LeastGreatestDense<T, OP>(target, input.size(), col_idx == 0, [&](idx_t) { return constant; });
+				} else {
+					auto source = FlatVector::GetData<T>(input.data[col_idx]);
+					LeastGreatestDense<T, OP>(target, input.size(), col_idx == 0, [&](idx_t i) { return source[i]; });
+				}
+				if (!all_have_value) {
+					std::fill_n(result_has_value, input.size(), true);
+					all_have_value = true;
+				}
+				continue;
+			}
+		}
 		if (entries.CanHaveNull()) {
 			// potential new null entries: have to check the null mask
 			for (idx_t i = 0; i < input.size(); i++) {
@@ -165,6 +206,7 @@ void LeastGreatestFunction(DataChunk &args, ExpressionState &state, Vector &resu
 					result_data[i] = ivalue;
 				}
 			}
+			all_have_value = true;
 		}
 	}
 	BASE_OP::FinalizeResult(input.size(), result_has_value, result, state);
