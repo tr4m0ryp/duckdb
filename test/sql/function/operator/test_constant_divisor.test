@@ -1,0 +1,74 @@
+# name: test/sql/function/operator/test_constant_divisor.test
+# description: Test integer division and modulo by a constant against the same divisor in a column
+# group: [operator]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE inputs AS
+SELECT x FROM (SELECT unnest([0, 1, 2, 3, 6, 7, 8, 9, 59, 60, 61, 3599, 3600, 3601, 2147483646, 2147483647, 2147483648, 4294967295, 4294967296, 4611686018427387904, 9223372036854775806, 9223372036854775807]) AS x)
+UNION ALL SELECT -x - 1 FROM (SELECT unnest([0, 1, 2, 5, 6, 7, 3598, 3599, 2147483646, 2147483647, 4294967295, 9223372036854775806, 9223372036854775807]) AS x)
+UNION ALL SELECT (hash(i)::HUGEINT - 9223372036854775808)::BIGINT >> (i % 60) FROM range(3000) t(i)
+UNION ALL SELECT NULL;
+
+foreach divisor 2 3 7 10 60 1000 3600 86400 1000000007 2147483647 4294967296 4611686018427387905 9223372036854775807 -2 -3 -1000 -2147483648 -9223372036854775808
+
+query II
+SELECT count(*) FILTER (WHERE x // ({divisor}) IS DISTINCT FROM x // d), count(*) FILTER (WHERE x % ({divisor}) IS DISTINCT FROM x % d) FROM inputs, (SELECT unnest([{divisor}])::BIGINT AS d);
+----
+0	0
+
+endloop
+
+foreach divisor 2 3 7 60 3600 2147483647 -3 -2147483648
+
+query II
+SELECT count(*) FILTER (WHERE x // ({divisor})::INTEGER IS DISTINCT FROM x // d), count(*) FILTER (WHERE x % ({divisor})::INTEGER IS DISTINCT FROM x % d) FROM (SELECT try_cast(x AS INTEGER) AS x FROM inputs), (SELECT unnest([{divisor}])::INTEGER AS d);
+----
+0	0
+
+endloop
+
+foreach divisor 2 3 10 1000000007 9223372036854775809 18446744073709551615
+
+query II
+SELECT count(*) FILTER (WHERE x // {divisor}::UBIGINT IS DISTINCT FROM x // d), count(*) FILTER (WHERE x % {divisor}::UBIGINT IS DISTINCT FROM x % d) FROM (SELECT hash(x) >> (rowid % 60) AS x FROM inputs), (SELECT unnest([{divisor}::UBIGINT]) AS d);
+----
+0	0
+
+endloop
+
+query I
+SELECT count(*) FROM (SELECT x // 7 * 7 + x % 7 AS y, x FROM inputs) WHERE x <> y;
+----
+0
+
+# zero and minus one keep their errors
+statement error
+SELECT x // 0 FROM inputs;
+----
+Division by zero in expression
+
+statement error
+SELECT x % 0 FROM inputs;
+----
+Division by zero in expression
+
+statement error
+SELECT x // -1 FROM inputs;
+----
+Overflow in division of -9223372036854775808 / -1
+
+query I
+SELECT count(x // NULL) FROM inputs;
+----
+0
+
+statement ok
+SET error_on_division_by_zero = false;
+
+query III
+SELECT count(x // 0), count(x % 0), count(x // 5) = count(x) FROM inputs;
+----
+0	0	true

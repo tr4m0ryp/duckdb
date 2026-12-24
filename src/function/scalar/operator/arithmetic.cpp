@@ -8,6 +8,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/operator/add.hpp"
+#include "duckdb/common/operator/constant_divisor.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/operator/negate.hpp"
@@ -31,6 +32,43 @@
 
 namespace duckdb {
 
+//! Integer division and modulo by a constant: replaces the hardware division of each row by a multiplication.
+//! Returns false without touching the result when the inputs do not qualify.
+template <class T, class OP>
+static bool TryExecuteConstantDivisor(DataChunk &input, Vector &result) {
+	if constexpr (SupportsConstantDivisor<T, OP>::VALUE) {
+		auto &dividend = input.data[0];
+		auto &divisor = input.data[1];
+		if (divisor.GetVectorType() != VectorType::CONSTANT_VECTOR || ConstantVector::IsNull(divisor) ||
+		    dividend.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+			return false;
+		}
+		const auto divisor_value = *ConstantVector::GetData<T>(divisor);
+		if (!ConstantDivisor::CanUse(divisor_value)) {
+			return false;
+		}
+		const ConstantDivisor constant_divisor(divisor_value);
+		BinaryExecutor::Execute<T, T, T>(dividend, divisor, result, input.size(), [&](T left, T) {
+			if constexpr (std::is_same<OP, ModuloOperator>::value) {
+				return constant_divisor.Modulo(left);
+			} else {
+				return constant_divisor.Divide(left);
+			}
+		});
+		return true;
+	} else {
+		return false;
+	}
+}
+
+template <class T, class OP>
+static void ScalarIntegerFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	if (TryExecuteConstantDivisor<T, OP>(input, result)) {
+		return;
+	}
+	ScalarFunction::BinaryFunction<T, T, T, OP>(input, state, result);
+}
+
 template <class OP>
 static scalar_function_t GetScalarIntegerFunction(PhysicalType type) {
 	scalar_function_t function;
@@ -42,10 +80,10 @@ static scalar_function_t GetScalarIntegerFunction(PhysicalType type) {
 		function = &ScalarFunction::BinaryFunction<int16_t, int16_t, int16_t, OP>;
 		break;
 	case PhysicalType::INT32:
-		function = &ScalarFunction::BinaryFunction<int32_t, int32_t, int32_t, OP>;
+		function = &ScalarIntegerFunction<int32_t, OP>;
 		break;
 	case PhysicalType::INT64:
-		function = &ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, OP>;
+		function = &ScalarIntegerFunction<int64_t, OP>;
 		break;
 	case PhysicalType::INT128:
 		function = &ScalarFunction::BinaryFunction<hugeint_t, hugeint_t, hugeint_t, OP>;
@@ -57,10 +95,10 @@ static scalar_function_t GetScalarIntegerFunction(PhysicalType type) {
 		function = &ScalarFunction::BinaryFunction<uint16_t, uint16_t, uint16_t, OP>;
 		break;
 	case PhysicalType::UINT32:
-		function = &ScalarFunction::BinaryFunction<uint32_t, uint32_t, uint32_t, OP>;
+		function = &ScalarIntegerFunction<uint32_t, OP>;
 		break;
 	case PhysicalType::UINT64:
-		function = &ScalarFunction::BinaryFunction<uint64_t, uint64_t, uint64_t, OP>;
+		function = &ScalarIntegerFunction<uint64_t, OP>;
 		break;
 	case PhysicalType::UINT128:
 		function = &ScalarFunction::BinaryFunction<uhugeint_t, uhugeint_t, uhugeint_t, OP>;
@@ -1351,6 +1389,9 @@ struct BinaryNumericDivideHugeintWrapper {
 
 template <class TA, class TB, class TC, class OP, class ZWRAPPER>
 void BinaryScalarFunctionZeroCheck(DataChunk &input, ExpressionState &state, Vector &result) {
+	if (TryExecuteConstantDivisor<TA, OP>(input, result)) {
+		return;
+	}
 	BinaryExecutor::ExecuteWithWrapper<TA, TB, TC, OP, ZWRAPPER>(input.data[0], input.data[1], result, input.size(),
 	                                                             reference<const Expression>(state.expr));
 }
