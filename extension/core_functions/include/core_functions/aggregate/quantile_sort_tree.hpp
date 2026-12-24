@@ -12,6 +12,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "core_functions/aggregate/quantile_helpers.hpp"
+#include "core_functions/aggregate/quantile_select.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
@@ -192,12 +193,17 @@ struct QuantileInterpolator {
 	TARGET_TYPE Operation(INPUT_TYPE *v_t, Vector &result, const ACCESSOR &accessor = ACCESSOR()) const {
 		using ACCESS_TYPE = typename ACCESSOR::RESULT_TYPE;
 		QuantileCompare<ACCESSOR> comp(accessor, desc);
-		if (CRN == FRN) {
+		if (TrySelect(v_t, accessor)) {
+			// the values at FRN and CRN are in place
+		} else if (CRN == FRN) {
 			std::nth_element(v_t + begin, v_t + FRN, v_t + end, comp);
-			return QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[FRN]), result);
 		} else {
 			std::nth_element(v_t + begin, v_t + FRN, v_t + end, comp);
 			std::nth_element(v_t + FRN, v_t + CRN, v_t + end, comp);
+		}
+		if (CRN == FRN) {
+			return QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[FRN]), result);
+		} else {
 			auto lo = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[FRN]), result);
 			auto hi = QuantileCast::Operation<ACCESS_TYPE, TARGET_TYPE>(accessor(v_t[CRN]), result);
 			return InterpolateOperator::Operation<TARGET_TYPE>(lo, RN - FRN, hi);
@@ -212,6 +218,17 @@ struct QuantileInterpolator {
 			auto lo = QuantileCast::Operation<INPUT_TYPE, TARGET_TYPE>(dest[0], result);
 			auto hi = QuantileCast::Operation<INPUT_TYPE, TARGET_TYPE>(dest[1], result);
 			return InterpolateOperator::Operation<TARGET_TYPE>(lo, RN - FRN, hi);
+		}
+	}
+
+	//! Plain numbers are selected without a comparator, see QuantileSelect
+	template <class INPUT_TYPE, typename ACCESSOR>
+	bool TrySelect(INPUT_TYPE *v_t, const ACCESSOR &) const {
+		if constexpr (std::is_arithmetic<INPUT_TYPE>::value &&
+		              std::is_same<ACCESSOR, QuantileDirect<INPUT_TYPE>>::value) {
+			return TryQuantileSelect(v_t, begin, FRN, CRN, end, desc);
+		} else {
+			return false;
 		}
 	}
 
@@ -274,6 +291,12 @@ struct QuantileInterpolator<true> {
 
 	template <class INPUT_TYPE, typename ACCESSOR = QuantileDirect<INPUT_TYPE>>
 	typename ACCESSOR::RESULT_TYPE InterpolateInternal(INPUT_TYPE *v_t, const ACCESSOR &accessor = ACCESSOR()) const {
+		if constexpr (std::is_arithmetic<INPUT_TYPE>::value &&
+		              std::is_same<ACCESSOR, QuantileDirect<INPUT_TYPE>>::value) {
+			if (TryQuantileSelect(v_t, begin, FRN, CRN, end, desc)) {
+				return accessor(v_t[FRN]);
+			}
+		}
 		QuantileCompare<ACCESSOR> comp(accessor, desc);
 		std::nth_element(v_t + begin, v_t + FRN, v_t + end, comp);
 		return accessor(v_t[FRN]);

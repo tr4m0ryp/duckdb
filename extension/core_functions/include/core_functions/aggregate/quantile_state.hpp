@@ -136,7 +136,7 @@ AggregateFunction QuantileBufferingAggregate(const LogicalType &input_type, cons
 	                      AggregateFunction::StateInitialize<STATE, OP, AggregateDestructorType::LEGACY>,
 	                      ListUpdateFunction<true>, ListCombineFunction<OP>,
 	                      AggregateFunction::StateFinalize<STATE, RESULT_TYPE, OP>,
-	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate(),
+	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, ListClusterUpdate<true>,
 	                      AggregateFunction::NoBind(), AggregateFunction::StateDestroy<STATE, OP>);
 	fun.GetSignature().AddParameter("x", input_type);
 	fun.SetInitLocalStateFinalizeCallback(FlattenedQuantileValues<typename STATE::InputType>::Init);

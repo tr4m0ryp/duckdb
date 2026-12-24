@@ -253,6 +253,13 @@ static void WriteDataToPrimitiveSegment(const ListSegmentFunctions &, ArenaAlloc
 	auto segment_data = GetPrimitiveData<T>(segment);
 	auto input_data_ptr = UnifiedVectorFormat::GetData<T>(input_data.unified);
 
+	if (count > 1 && !input_data.unified.sel->IsSet() && !input_data.unified.validity.CanHaveNull()) {
+		// contiguous rows without NULL values: copy them at once
+		memset(null_mask + segment->count, 0, count * sizeof(bool));
+		memcpy(data_ptr_cast(segment_data + segment->count), const_data_ptr_cast(input_data_ptr + offset),
+		       count * sizeof(T));
+		return;
+	}
 	for (idx_t i = 0; i < count; i++) {
 		auto sel_entry_idx = input_data.unified.sel->get_index(offset + i);
 		auto target_idx = segment->count + i;
@@ -444,13 +451,19 @@ static idx_t ScanPrimitiveData(const ListSegmentFunctions &, ListSegmentScanStat
 		auto read_count = MinValue<idx_t>(count - total_read, segment->count - state.offset);
 		auto null_mask = GetNullMask(segment);
 		auto data = GetPrimitiveData<T>(segment);
-		for (idx_t i = 0; i < read_count; i++) {
-			auto source_idx = state.offset + i;
-			auto target_idx = result_offset + total_read + i;
-			if (null_mask[source_idx]) {
-				aggr_vector_validity.SetInvalid(target_idx);
-			} else {
-				aggr_vector_data[target_idx] = Load<T>(const_data_ptr_cast(data + source_idx));
+		if (read_count > 1 && !memchr(null_mask + state.offset, true, read_count)) {
+			// no NULL values in this segment: copy the values at once
+			memcpy(data_ptr_cast(aggr_vector_data + result_offset + total_read),
+			       const_data_ptr_cast(data + state.offset), read_count * sizeof(T));
+		} else {
+			for (idx_t i = 0; i < read_count; i++) {
+				auto source_idx = state.offset + i;
+				auto target_idx = result_offset + total_read + i;
+				if (null_mask[source_idx]) {
+					aggr_vector_validity.SetInvalid(target_idx);
+				} else {
+					aggr_vector_data[target_idx] = Load<T>(const_data_ptr_cast(data + source_idx));
+				}
 			}
 		}
 		total_read += read_count;

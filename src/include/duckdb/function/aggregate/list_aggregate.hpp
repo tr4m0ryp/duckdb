@@ -76,8 +76,8 @@ inline void ListClusterUpdate(Vector inputs[], AggregateInputData &aggr_input_da
 		auto &state = *reinterpret_cast<ListAggState *>(run.state);
 		auto run_sel = run.sel;
 
-		if (!IGNORE_NULLS && !run_sel) {
-			// contiguous run covering [0, run.count) without NULL filtering - append in a single batch
+		if (!run_sel && (!IGNORE_NULLS || !input_data.unified.validity.CanHaveNull())) {
+			// contiguous run covering [0, run.count) without NULL values to filter - append in a single batch
 			aggr_input_data.allocator.AlignNext();
 			functions.AppendRows(aggr_input_data.allocator, state.linked_list, input_data, 0, run.count);
 			continue;

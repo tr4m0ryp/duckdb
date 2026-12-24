@@ -1,0 +1,56 @@
+# name: test/sql/aggregate/aggregates/test_quantile_select.test
+# description: Test quantiles of plain numbers against the sorted input
+# group: [aggregates]
+
+statement ok
+PRAGMA enable_verification
+
+statement ok
+CREATE TABLE numbers AS SELECT i, (hash(i) % 100003)::DOUBLE / 8 AS d, (hash(i) % 100003)::INTEGER AS n, (hash(i) % 3)::DOUBLE AS few, i::DOUBLE AS sorted, -i::DOUBLE AS reversed, (i % 100) * (i // 100) AS pattern FROM range(20001) t(i);
+
+foreach column d n few sorted reversed pattern
+
+query I
+SELECT quantile_disc({column}, [0.0, 0.001, 0.25, 0.5, 0.9, 1.0]) = (SELECT [l[1], l[21], l[5001], l[10001], l[18001], l[20001]] FROM (SELECT list({column} ORDER BY {column}) AS l FROM numbers)) FROM numbers;
+----
+true
+
+query I
+SELECT quantile_cont({column}, [0.0, 0.25, 0.5, 0.75, 1.0]) = (SELECT [l[1], l[5001], l[10001], l[15001], l[20001]]::DOUBLE[] FROM (SELECT list({column} ORDER BY {column}) AS l FROM numbers)) FROM numbers;
+----
+true
+
+# an even number of values interpolates between two neighbours
+query I
+SELECT median({column}) = (SELECT (l[10000]::DOUBLE + l[10001]::DOUBLE) / 2 FROM (SELECT list({column} ORDER BY {column}) AS l FROM numbers WHERE i < 20000)) FROM numbers WHERE i < 20000;
+----
+true
+
+query I
+SELECT percentile_disc(0.25) WITHIN GROUP (ORDER BY {column} DESC) = (SELECT list({column} ORDER BY {column} DESC)[5001] FROM numbers) FROM numbers;
+----
+true
+
+endloop
+
+# grouped, with groups on both sides of the size at which the selection algorithm changes
+query I
+SELECT bool_and(m = e) FROM (SELECT i % g AS k, g, median(d) AS m, list(d ORDER BY d) AS l, count(*) AS c, (l[(c + 1) // 2] + l[c // 2 + 1]) / 2 AS e FROM numbers, (VALUES (3), (300), (313)) groups(g) GROUP BY ALL);
+----
+true
+
+# NULL values are ignored, NaN is the greatest value
+query II
+SELECT median(CASE WHEN i % 2 = 0 THEN i::DOUBLE END), quantile_disc(CASE WHEN i < 5000 THEN 'nan'::DOUBLE ELSE i::DOUBLE END, 0.99) FROM numbers;
+----
+10000.0	nan
+
+query I
+SELECT median(CASE WHEN i % 2 = 0 THEN -0.0::DOUBLE ELSE 0.0::DOUBLE END) = 0 FROM numbers;
+----
+true
+
+query I
+SELECT median(d) FROM numbers WHERE i < 0;
+----
+NULL
