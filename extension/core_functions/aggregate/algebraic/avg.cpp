@@ -108,7 +108,8 @@ struct IntegerAverageOperation : public BaseSumOperation<AverageSetOperation, Re
 	}
 };
 
-struct IntegerAverageOperationHugeint : public BaseSumOperation<AverageSetOperation, AddToHugeint> {
+template <class ADD_OPERATOR>
+struct HugeintAccumulatorAverageOperation : public BaseSumOperation<AverageSetOperation, ADD_OPERATOR> {
 	template <class STATE, class OP>
 	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
 		RepeatedAverageState::Combine(source, target, input, count);
@@ -124,6 +125,9 @@ struct IntegerAverageOperationHugeint : public BaseSumOperation<AverageSetOperat
 		}
 	}
 };
+
+using IntegerAverageOperationHugeint = HugeintAccumulatorAverageOperation<AddToHugeint>;
+using UnsignedAverageOperationHugeint = HugeintAccumulatorAverageOperation<UnsignedAddToHugeint>;
 
 struct DiscreteAverageOperation : public BaseSumOperation<AverageSetOperation, AddToHugeint> {
 	template <class STATE, class OP>
@@ -517,6 +521,11 @@ AggregateFunction GetAverageAggregate(PhysicalType type) {
 		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int64_t, double, IntegerAverageOperationHugeint>(
 		        LogicalType::BIGINT, LogicalType::DOUBLE));
 	}
+	case PhysicalType::UINT64: {
+		return NameXParameter(
+		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, uint64_t, double, UnsignedAverageOperationHugeint>(
+		        LogicalType::UBIGINT, LogicalType::DOUBLE));
+	}
 	case PhysicalType::INT128: {
 		return NameXParameter(
 		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, hugeint_t, double, HugeintAverageOperation>(
@@ -557,6 +566,7 @@ AggregateFunctionSet AvgFun::GetFunctions() {
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT16));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT32));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT64));
+	avg.AddFunction(GetAverageAggregate(PhysicalType::UINT64));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT128));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INTERVAL));
 	auto numeric_avg = AggregateFunction::UnaryAggregate<AvgState<double>, double, double, NumericAverageOperation>(

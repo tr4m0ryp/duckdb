@@ -203,6 +203,15 @@ struct SumToHugeintOperation
 	}
 };
 
+struct UnsignedSumToHugeintOperation
+    : public ClusteredSumOperation<BaseSumOperation<SumSetOperation, UnsignedAddToHugeint>,
+                                   ClusteredAddOp<UnsignedAddToHugeint>> {
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
+		RepeatedSumState::Combine(source, target, input, count);
+	}
+};
+
 struct NumericSumOperation
     : public ClusteredSumOperation<BaseSumOperation<SumSetOperation, RegularAdd>, ClusteredAddOp<RegularAdd>> {
 	template <class STATE, class OP>
@@ -309,6 +318,17 @@ AggregateFunction GetSumAggregateNoOverflow(PhysicalType type) {
 		function.SetDeserializeCallback(SumNoOverflowDeserialize);
 		return function;
 	}
+	case PhysicalType::UINT64: {
+		auto function = AggregateFunction::UnaryAggregate<SumState<uint64_t>, uint64_t, hugeint_t, IntegerSumOperation>(
+		    LogicalType::UBIGINT, LogicalType::HUGEINT);
+		function.GetSignature().GetParameter(0).SetName("arg");
+		function.SetName("sum_no_overflow");
+		function.SetBindCallback(SumNoOverflowBind);
+		function.SetSerializeCallback(SumNoOverflowSerialize);
+		function.SetDeserializeCallback(SumNoOverflowDeserialize);
+		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+		return function;
+	}
 	default:
 		throw BinderException("Unsupported internal type for sum_no_overflow");
 	}
@@ -371,6 +391,10 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 		max_negative = NumericStats::Min(numeric_stats).GetValueUnsafe<hugeint_t>();
 		max_positive = NumericStats::Max(numeric_stats).GetValueUnsafe<hugeint_t>();
 		break;
+	case PhysicalType::UINT64:
+		max_negative = Hugeint::Convert(NumericStats::Min(numeric_stats).GetValueUnsafe<uint64_t>());
+		max_positive = Hugeint::Convert(NumericStats::Max(numeric_stats).GetValueUnsafe<uint64_t>());
+		break;
 	default:
 		throw InternalException("Unsupported type for propagate sum stats");
 	}
@@ -388,7 +412,10 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 	const bool has_no_overflow_variant = internal_type == PhysicalType::INT32 || internal_type == PhysicalType::INT64;
 	const bool sum_fits_in_int64 =
 	    wide_negative > NumericLimits<int64_t>::Minimum() && wide_positive < NumericLimits<int64_t>::Maximum();
-	if (has_no_overflow_variant && sum_fits_in_int64) {
+	// unsigned: $n \cdot \max(x) \le 2^{64} - 1$ proves that a plain uint64_t accumulator cannot wrap
+	const bool sum_fits_in_uint64 = internal_type == PhysicalType::UINT64 &&
+	                                wide_positive <= Hugeint::Convert(NumericLimits<uint64_t>::Maximum());
+	if ((has_no_overflow_variant && sum_fits_in_int64) || sum_fits_in_uint64) {
 		expr.FunctionMutable().ReplaceImplementation(GetSumAggregateNoOverflow(internal_type));
 	}
 
@@ -443,6 +470,14 @@ AggregateFunction GetSumAggregate(PhysicalType type) {
 		auto function =
 		    AggregateFunction::UnaryAggregate<SumState<hugeint_t>, hugeint_t, hugeint_t, HugeintSumOperation>(
 		        LogicalType::HUGEINT, LogicalType::HUGEINT);
+		function.GetSignature().GetParameter(0).SetName("arg");
+		function.SetStatisticsCallback(SumPropagateStats);
+		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+		return function;
+	}
+	case PhysicalType::UINT64: {
+		auto function = AggregateFunction::UnaryAggregate<SumState<hugeint_t>, uint64_t, hugeint_t, UnsignedSumToHugeintOperation>(
+		    LogicalType::UBIGINT, LogicalType::HUGEINT);
 		function.GetSignature().GetParameter(0).SetName("arg");
 		function.SetStatisticsCallback(SumPropagateStats);
 		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
@@ -553,6 +588,7 @@ AggregateFunctionSet SumFun::GetFunctions() {
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT16));
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT32));
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT64));
+	sum.AddFunction(GetSumAggregate(PhysicalType::UINT64));
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT128));
 	auto sum_double = AggregateFunction::UnaryAggregate<SumState<double>, double, double, NumericSumOperation>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE);
@@ -573,6 +609,7 @@ AggregateFunctionSet SumNoOverflowFun::GetFunctions() {
 	AggregateFunctionSet sum_no_overflow;
 	sum_no_overflow.AddFunction(GetSumAggregateNoOverflow(PhysicalType::INT32));
 	sum_no_overflow.AddFunction(GetSumAggregateNoOverflow(PhysicalType::INT64));
+	sum_no_overflow.AddFunction(GetSumAggregateNoOverflow(PhysicalType::UINT64));
 	sum_no_overflow.AddFunction(GetSumAggregateNoOverflowDecimal());
 	return sum_no_overflow;
 }

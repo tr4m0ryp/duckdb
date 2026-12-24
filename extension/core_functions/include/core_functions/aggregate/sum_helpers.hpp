@@ -217,6 +217,29 @@ struct AddToHugeint {
 	}
 };
 
+//! uint64_t input can only carry into the upper word, never borrow: no sign test.
+//! $\sum_{i=1}^{n} x_i < n \cdot 2^{64}$ stays inside a hugeint for every $n < 2^{63}$, so no overflow check.
+struct UnsignedAddToHugeint {
+	static void AddValue(hugeint_t &result, uint64_t value) {
+		result.lower += value;
+		result.upper += static_cast<int64_t>(result.lower < value);
+	}
+
+	template <class STATE, class T>
+	static void AddNumber(STATE &state, T input) {
+		AddValue(state.value, uint64_t(input));
+	}
+
+	template <class STATE, class T>
+	static void AddConstant(STATE &state, T input, idx_t count) {
+		if (count == 0 || uint64_t(input) <= NumericLimits<uint64_t>::Maximum() / count) {
+			AddValue(state.value, uint64_t(input) * count);
+		} else {
+			state.value += Hugeint::Convert(uint64_t(input)) * Hugeint::Convert(count);
+		}
+	}
+};
+
 struct RepeatedSumState {
 	template <class STATE>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
